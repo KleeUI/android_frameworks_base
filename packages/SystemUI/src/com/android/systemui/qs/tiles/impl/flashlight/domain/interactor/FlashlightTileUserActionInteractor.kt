@@ -44,14 +44,15 @@ constructor(
             when (action) {
                 is QSTileUserAction.Click -> {
                     if (FlashlightStrength.isEnabled) {
-                        if (
-                            !ActivityManager.isUserAMonkey() &&
-                                input.data is FlashlightModel.Available.Level
-                        ) {
-                            // Note: no Click response for Binary state. See ToggleClick.
-                            flashlightInteractor.get().setEnabled(true)
-                            // the ui code runs on the main thread
-                            flashlightDialogDelegate.get().showDialog(input.action.expandable)
+                        if (ActivityManager.isUserAMonkey()) return@with
+                        when (data) {
+                            is FlashlightModel.Available.Binary ->
+                                flashlightInteractor.get().setEnabled(!data.enabled)
+                            is FlashlightModel.Available.Level -> {
+                                flashlightInteractor.get().setEnabled(true)
+                                flashlightDialogDelegate.get().showDialog(action.expandable)
+                            }
+                            is FlashlightModel.Unavailable -> Unit
                         }
                     } else { // preserve old behavior at the cost of some redundancy
                         if (
