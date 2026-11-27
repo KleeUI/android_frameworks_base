@@ -22,12 +22,15 @@ import android.animation.ValueAnimator;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
 import android.graphics.Canvas;
+import android.graphics.Color;
 import android.graphics.ColorFilter;
+import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.graphics.RectF;
+import android.graphics.Shader;
 import android.graphics.Xfermode;
 import android.graphics.drawable.Drawable;
 import android.view.animation.DecelerateInterpolator;
@@ -56,6 +59,13 @@ public class ScrimDrawable extends Drawable {
     private int mBottomEdgePosition;
     private float mBottomEdgeRadius = -1;
     private boolean mCornerRadiusEnabled;
+    private boolean mLiquidGlassEnabled;
+    private boolean mStrongLiquidGlass;
+    private LinearGradient mLiquidGlassGradient;
+    private int mLiquidGlassColor;
+
+    private static final float[] LIQUID_GLASS_STOPS = {0f, 0.012f, 0.12f, 0.62f, 1f};
+    private static final float[] STRONG_GLASS_STOPS = {0f, 0.065f, 0.16f, 0.38f, 0.76f, 1f};
 
     public ScrimDrawable() {
         mPaint = new Paint();
@@ -209,10 +219,57 @@ public class ScrimDrawable extends Drawable {
         }
     }
 
+    void setLiquidGlassLighting(boolean enabled, boolean strong) {
+        if (mLiquidGlassEnabled != enabled || mStrongLiquidGlass != strong) {
+            mLiquidGlassEnabled = enabled;
+            mStrongLiquidGlass = strong;
+            mLiquidGlassGradient = null;
+            invalidateSelf();
+        }
+    }
+
+    private void updateLiquidGlassLighting() {
+        Rect bounds = getBounds();
+        if (!mLiquidGlassEnabled || bounds.isEmpty()) {
+            mPaint.setShader(null);
+            return;
+        }
+        int color = ColorUtils.setAlphaComponent(mMainColor, 255);
+        if (mLiquidGlassGradient == null || mLiquidGlassColor != color) {
+            mLiquidGlassColor = color;
+            mLiquidGlassGradient = mStrongLiquidGlass
+                    ? createStrongGlassGradient(bounds, color)
+                    : new LinearGradient(0f, bounds.top, 0f, bounds.bottom, new int[]{
+                            ColorUtils.blendARGB(color, Color.WHITE, 0.27f),
+                            ColorUtils.blendARGB(color, Color.WHITE, 0.15f),
+                            ColorUtils.blendARGB(color, Color.WHITE, 0.055f),
+                            color,
+                            ColorUtils.blendARGB(color, Color.BLACK, 0.08f)
+                    }, LIQUID_GLASS_STOPS, Shader.TileMode.CLAMP);
+        }
+        mPaint.setShader(mLiquidGlassGradient);
+    }
+
+    private LinearGradient createStrongGlassGradient(Rect bounds, int color) {
+        // Balance the pronounced highlight with a shaded lower edge and the theme color.
+        boolean light = ColorUtils.calculateLuminance(color) >= 0.5;
+        int highlight = light ? Color.WHITE : 0xffdce7ff;
+        return new LinearGradient(bounds.left, bounds.top,
+                bounds.left + bounds.width() * 0.28f, bounds.bottom, new int[]{
+                        ColorUtils.blendARGB(color, highlight, light ? 0.55f : 0.39f),
+                        ColorUtils.blendARGB(color, highlight, light ? 0.38f : 0.27f),
+                        ColorUtils.blendARGB(color, highlight, light ? 0.22f : 0.15f),
+                        ColorUtils.blendARGB(color, highlight, light ? 0.09f : 0.06f),
+                        color,
+                        ColorUtils.blendARGB(color, Color.BLACK, light ? 0.13f : 0.23f)
+                }, STRONG_GLASS_STOPS, Shader.TileMode.CLAMP);
+    }
+
     @Override
     public void draw(@NonNull Canvas canvas) {
         mPaint.setColor(mMainColor);
         mPaint.setAlpha(mAlpha);
+        updateLiquidGlassLighting();
         if (mConcaveInfo != null) {
             drawConcave(canvas);
         } else if (mCornerRadiusEnabled && mCornerRadius > 0) {
@@ -264,6 +321,7 @@ public class ScrimDrawable extends Drawable {
 
     @Override
     protected void onBoundsChange(Rect bounds) {
+        mLiquidGlassGradient = null;
         updatePath();
     }
 

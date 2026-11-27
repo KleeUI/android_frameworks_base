@@ -31,9 +31,13 @@ import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
 import android.annotation.IntDef;
 import android.annotation.SuppressLint;
+import android.app.ActivityManager;
 import android.content.Context;
+import android.database.ContentObserver;
 import android.graphics.Color;
 import android.os.Handler;
+import android.os.UserHandle;
+import android.provider.Settings;
 import android.util.Log;
 import android.util.MathUtils;
 import android.util.Pair;
@@ -224,6 +228,15 @@ public class ScrimController implements ViewTreeObserver.OnPreDrawListener, Dump
     private static final int TAG_START_ALPHA = R.id.scrim_alpha_start;
     private static final int TAG_END_ALPHA = R.id.scrim_alpha_end;
     private static final float NOT_INITIALIZED = -1;
+    private static final String LIQUID_GLASS_SETTING = "klee_liquid_glass_enabled";
+    private static final float LIQUID_GLASS_MIN_SCRIM_ALPHA = 0.58f;
+    private static final float LIQUID_GLASS_SCRIM_MULTIPLIER = 0.84f;
+    private static final String LIQUID_GLASS_STRENGTH = "klee_liquid_glass_strength";
+    private static final int LIQUID_GLASS_STANDARD = 1;
+    private static final int LIQUID_GLASS_STRONG = 2;
+    // The shade scrim contrast guidance uses 0.54 for high-contrast content.
+    private static final float STRONG_GLASS_MIN_SCRIM_ALPHA = 0.54f;
+    private static final float STRONG_GLASS_SCRIM_MULTIPLIER = 0.72f;
 
     private ScrimState mState = ScrimState.UNINITIALIZED;
 
@@ -377,6 +390,9 @@ public class ScrimController implements ViewTreeObserver.OnPreDrawListener, Dump
     Consumer<TransitionStep> mBouncerToGoneTransition;
 
     private boolean mViewsAttached;
+    private boolean mLiquidGlassEnabled;
+    private boolean mStrongLiquidGlass;
+    private ContentObserver mLiquidGlassObserver;
 
     @Inject
     public ScrimController(
@@ -477,6 +493,7 @@ public class ScrimController implements ViewTreeObserver.OnPreDrawListener, Dump
                 .getBoolean(R.bool.notification_scrim_transparent);
         updateScrims();
         mKeyguardUpdateMonitor.registerCallback(mKeyguardVisibilityCallback);
+        observeLiquidGlassSetting();
 
         // prepare() sets proper initial values for most states
         for (ScrimState state : ScrimState.values()) {
@@ -486,6 +503,41 @@ public class ScrimController implements ViewTreeObserver.OnPreDrawListener, Dump
         hydrateStateInternally(behindScrim);
 
         mViewsAttached = true;
+    }
+
+    private void observeLiquidGlassSetting() {
+        if (!Flags.notificationShadeBlur() || mLiquidGlassObserver != null) {
+            return;
+        }
+        mLiquidGlassObserver = new ContentObserver(mHandler) {
+            @Override
+            public void onChange(boolean selfChange) {
+                updateLiquidGlassSetting(ActivityManager.getCurrentUser());
+            }
+        };
+        // The controller lives as long as SystemUI and the active user may change.
+        mContext.getContentResolver().registerContentObserver(
+                Settings.System.getUriFor(LIQUID_GLASS_SETTING), false,
+                mLiquidGlassObserver, UserHandle.USER_ALL);
+        mContext.getContentResolver().registerContentObserver(
+                Settings.System.getUriFor(LIQUID_GLASS_STRENGTH), false,
+                mLiquidGlassObserver, UserHandle.USER_ALL);
+        updateLiquidGlassSetting(ActivityManager.getCurrentUser());
+    }
+
+    private void updateLiquidGlassSetting(int userId) {
+        boolean enabled = Settings.System.getIntForUser(
+                mContext.getContentResolver(), LIQUID_GLASS_SETTING, 1, userId) != 0;
+        boolean strong = Settings.System.getIntForUser(
+                mContext.getContentResolver(), LIQUID_GLASS_STRENGTH,
+                LIQUID_GLASS_STANDARD, userId) == LIQUID_GLASS_STRONG;
+        if (mLiquidGlassEnabled != enabled || mStrongLiquidGlass != strong) {
+            mLiquidGlassEnabled = enabled;
+            mStrongLiquidGlass = strong;
+            if (mViewsAttached && mState != ScrimState.UNINITIALIZED) {
+                applyAndDispatchState();
+            }
+        }
     }
 
     private void hydrateStateInternally(ScrimView behindScrim) {
@@ -1042,6 +1094,24 @@ public class ScrimController implements ViewTreeObserver.OnPreDrawListener, Dump
         mBehindAlpha = mState.getBehindAlpha();
         mNotificationsAlpha = mState.getNotifAlpha();
 
+        // Keep the original scrims during keyguard, brightness mirroring and launch transitions.
+        boolean useLiquidGlass = mLiquidGlassEnabled
+                && mState == ScrimState.UNLOCKED
+                && mExpansionAffectsAlpha
+                && mPanelExpansionFraction > 0f
+                && !mBlankScreen
+                && !mKeyguardStateController.isShowing()
+                && !mKeyguardStateController.isKeyguardGoingAway()
+                && !mOccludeAnimationPlaying
+                && !mScreenOffAnimationController.shouldExpandNotifications()
+                && !mAnimatingPanelExpansionOnUnlock
+                && !mClipsQsScrim
+                && !mTransparentScrimBackground
+                && isBlurCurrentlySupported();
+        if (mScrimBehind != null) {
+            mScrimBehind.setLiquidGlassLighting(useLiquidGlass, useLiquidGlass && mStrongLiquidGlass);
+        }
+
         assertAlphasValid();
 
         if (!mExpansionAffectsAlpha) {
@@ -1074,7 +1144,17 @@ public class ScrimController implements ViewTreeObserver.OnPreDrawListener, Dump
                     if (Flags.notificationShadeBlur() && isBlurCurrentlySupported()) {
                         // TODO (b/390730594): match any spec for controlling alpha based on shade
                         //  expansion fraction.
-                        mBehindAlpha = mState.getBehindAlpha() * mPanelExpansionFraction;
+                        float panelAlpha = mState.getBehindAlpha();
+                        if (useLiquidGlass) {
+                            float minAlpha = mStrongLiquidGlass
+                                    ? STRONG_GLASS_MIN_SCRIM_ALPHA : LIQUID_GLASS_MIN_SCRIM_ALPHA;
+                            float multiplier = mStrongLiquidGlass
+                                    ? STRONG_GLASS_SCRIM_MULTIPLIER : LIQUID_GLASS_SCRIM_MULTIPLIER;
+                            if (panelAlpha > minAlpha) {
+                                panelAlpha = Math.max(minAlpha, panelAlpha * multiplier);
+                            }
+                        }
+                        mBehindAlpha = panelAlpha * mPanelExpansionFraction;
                         mBehindTint = mState.getBehindTint();
                         mNotificationsAlpha = mState.getNotifAlpha() * mPanelExpansionFraction;
                         mNotificationsTint = mState.getNotifTint();
@@ -1799,6 +1879,13 @@ public class ScrimController implements ViewTreeObserver.OnPreDrawListener, Dump
      * Simple keyguard callback that updates scrims when keyguard visibility changes.
      */
     private class KeyguardVisibilityCallback extends KeyguardUpdateMonitorCallback {
+
+        @Override
+        public void onUserSwitchComplete(int userId) {
+            if (mLiquidGlassObserver != null) {
+                updateLiquidGlassSetting(userId);
+            }
+        }
 
         @Override
         public void onKeyguardVisibilityChanged(boolean visible) {

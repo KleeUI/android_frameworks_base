@@ -124,6 +124,15 @@ public class ScrimView extends View {
         }
     }
 
+    /** Sets the glass lighting on the notification shade backdrop. */
+    public void setLiquidGlassLighting(boolean enabled, boolean strong) {
+        executeOnExecutor(() -> {
+            if (mDrawable instanceof ScrimDrawable drawable) {
+                drawable.setLiquidGlassLighting(enabled, strong);
+            }
+        });
+    }
+
     @VisibleForTesting
     void setDrawable(Drawable drawable) {
         executeOnExecutor(() -> {
